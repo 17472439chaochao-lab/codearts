@@ -42,8 +42,13 @@ pub struct ProviderView {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PulledModel {
-    id: String,
-    context: Option<u64>,
+    pub id: String,
+    pub name: Option<String>,
+    pub context: Option<u64>,
+    pub output: Option<u64>,
+    pub reasoning: Option<bool>,
+    /// "api" | "ollama" | "inferred" | "default"
+    pub source: String,
 }
 
 #[derive(Deserialize)]
@@ -440,48 +445,283 @@ pub fn remove(app: &tauri::AppHandle, id: &str) -> Result<Vec<ProviderView>> {
     list(app)
 }
 
-/// 从 /models 的一项里尽量抠出上下文窗口。字段名没有统一标准：
-/// OpenRouter 是 context_length，vLLM/SGLang 是 max_model_len，Anthropic 兼容层是
-/// max_input_tokens，Ollama 风格在 meta.n_ctx_train，还有一批用 context_window。
-fn model_context(m: &Value) -> Option<u64> {
-    const FLAT: [&str; 7] = [
-        "context_length",
-        "max_context_length",
-        "max_model_len",
-        "max_input_tokens",
-        "input_token_limit",
-        "context_window",
-        "max_tokens",
-    ];
-    FLAT.iter()
-        .find_map(|k| m.get(*k).and_then(Value::as_u64))
-        .or_else(|| {
-            m.get("top_provider")
-                .and_then(|t| t.get("context_length"))
-                .and_then(Value::as_u64)
-        })
-        .or_else(|| {
-            m.get("meta")
-                .and_then(|x| x.get("n_ctx_train"))
-                .and_then(Value::as_u64)
-        })
+fn u64_at(v: &Value, path: &[&str]) -> Option<u64> {
+    let mut cur = v;
+    for key in path {
+        cur = cur.get(*key)?;
+    }
+    cur.as_u64()
+        .or_else(|| cur.as_str().and_then(|s| s.trim().parse::<u64>().ok()))
         .filter(|n| *n > 0)
 }
 
-/// 走 OpenAI 兼容的 `GET {baseURL}/models` 探一把，顺便当连通性检查
-pub async fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<PulledModel>> {
-    valid_base_url(base_url)?;
-    let url = format!("{}/models", base_url.trim_end_matches('/'));
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(15))
-        .build()
-        .msg("无法创建请求客户端")?;
+/// 从 /models 的一项里尽量抠出上下文窗口。字段名没有统一标准：
+/// OpenRouter 是 context_length，vLLM/SGLang 是 max_model_len，Anthropic 兼容层是
+/// max_input_tokens，Ollama 风格在 meta.n_ctx_train，还有一批用 context_window。
+/// 注意：绝对不能把 `max_tokens` 当成上下文窗口，它在绝大多数网关里表示最大输出长度。
+fn model_context(m: &Value) -> Option<u64> {
+    const FLAT: [&str; 16] = [
+        "context_length",
+        "contextLength",
+        "max_context_length",
+        "maxContextLength",
+        "max_model_len",
+        "maxModelLen",
+        "max_input_tokens",
+        "maxInputTokens",
+        "input_token_limit",
+        "inputTokenLimit",
+        "context_window",
+        "contextWindow",
+        "context_size",
+        "contextSize",
+        "max_prompt_tokens",
+        "n_ctx",
+    ];
+    const NESTED: [&[&str]; 11] = [
+        &["limit", "context"],
+        &["limits", "context"],
+        &["limits", "max_context_window_tokens"],
+        &["capabilities", "limits", "max_context_window_tokens"],
+        &["capabilities", "context_length"],
+        &["top_provider", "context_length"],
+        &["architecture", "context_length"],
+        &["model_info", "context_length"],
+        &["model_info", "n_ctx_train"],
+        &["meta", "n_ctx_train"],
+        &["details", "context_length"],
+    ];
+    FLAT.iter()
+        .find_map(|k| u64_at(m, &[*k]))
+        .or_else(|| NESTED.iter().find_map(|p| u64_at(m, p)))
+}
+
+/// 从 /models 的一项里提取最大输出 token 数（`max_tokens` 在这里才是正确语义）
+fn model_output(m: &Value) -> Option<u64> {
+    const FLAT: [&str; 9] = [
+        "max_output_tokens",
+        "maxOutputTokens",
+        "max_completion_tokens",
+        "maxCompletionTokens",
+        "output_token_limit",
+        "outputTokenLimit",
+        "max_tokens",
+        "maxTokens",
+        "output_tokens",
+    ];
+    const NESTED: [&[&str]; 5] = [
+        &["limit", "output"],
+        &["limits", "output"],
+        &["limits", "max_output_tokens"],
+        &["capabilities", "limits", "max_output_tokens"],
+        &["top_provider", "max_completion_tokens"],
+    ];
+    FLAT.iter()
+        .find_map(|k| u64_at(m, &[*k]))
+        .or_else(|| NESTED.iter().find_map(|p| u64_at(m, p)))
+}
+
+fn model_reasoning(m: &Value) -> Option<bool> {
+    if let Some(b) = m.get("reasoning").and_then(Value::as_bool) {
+        return Some(b);
+    }
+    if let Some(b) = m
+        .get("capabilities")
+        .and_then(|c| c.get("reasoning"))
+        .and_then(Value::as_bool)
+    {
+        return Some(b);
+    }
+    if let Some(arr) = m.get("supported_parameters").and_then(Value::as_array) {
+        if arr
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|s| s == "reasoning" || s == "include_reasoning")
+        {
+            return Some(true);
+        }
+    }
+    None
+}
+
+/// 常见主流模型规格推断：当网关 `/models` 不返回窗口大小时，按模型 ID 匹配真实规格，
+/// 避免把 200K/256K/1M 的模型一刀切当成 128K 提前压缩。返回 (context, output, reasoning)。
+fn infer_model_spec(raw_id: &str) -> Option<(u64, u64, bool)> {
+    let id = raw_id
+        .rsplit('/')
+        .next()
+        .unwrap_or(raw_id)
+        .trim()
+        .to_ascii_lowercase();
+
+    // 显式带容量后缀的优先识别（如 moonshot-v1-128k / claude-sonnet-4-1m / qwen-256k）
+    if id.contains("-1m") || id.contains("_1m") || id.contains("1000k") {
+        return Some((1_000_000, 64_000, id.contains("claude") || id.contains("gemini") || id.contains("think")));
+    }
+
+    // Google Gemini
+    if id.starts_with("gemini-2.5") || id.starts_with("gemini-3") {
+        return Some((1_048_576, 65_536, true));
+    }
+    if id.starts_with("gemini-2.0") || id.starts_with("gemini-1.5") {
+        return Some((1_048_576, 8_192, false));
+    }
+
+    // Anthropic Claude
+    if id.starts_with("claude-sonnet-4")
+        || id.starts_with("claude-opus-4")
+        || id.starts_with("claude-haiku-4")
+        || id.starts_with("claude-3-7")
+        || id.starts_with("claude-3.7")
+    {
+        return Some((200_000, 64_000, true));
+    }
+    if id.starts_with("claude-3-5") || id.starts_with("claude-3.5") || id.starts_with("claude-3-") {
+        return Some((200_000, 8_192, false));
+    }
+
+    // OpenAI
+    if id.starts_with("gpt-5") {
+        return Some((400_000, 128_000, true));
+    }
+    if id.starts_with("gpt-4.1") {
+        return Some((1_047_576, 32_768, false));
+    }
+    if id.starts_with("o1") || id.starts_with("o3") || id.starts_with("o4") {
+        return Some((200_000, 100_000, true));
+    }
+    if id.starts_with("gpt-4o") || id.starts_with("gpt-4-turbo") {
+        return Some((128_000, 16_384, false));
+    }
+
+    // DeepSeek
+    if id.contains("deepseek-r1") || id.contains("deepseek-reasoner") {
+        return Some((128_000, 64_000, true));
+    }
+    if id.contains("deepseek-v3") || id.contains("deepseek-chat") || id.contains("deepseek-coder") {
+        return Some((128_000, 16_384, false));
+    }
+
+    // Qwen / 通义千问
+    if id.contains("qwen-long") {
+        return Some((1_000_000, 16_384, false));
+    }
+    if id.contains("qwen3-coder") || id.contains("qwen3-max") {
+        return Some((262_144, 65_536, id.contains("thinking")));
+    }
+    if id.contains("qwen3") || id.contains("qwq") {
+        return Some((131_072, 32_768, true));
+    }
+    if id.contains("qwen-plus") || id.contains("qwen-max") || id.contains("qwen-turbo") || id.contains("qwen2.5") {
+        return Some((131_072, 16_384, false));
+    }
+
+    // Moonshot / Kimi
+    if id.contains("kimi-k2") || id.contains("kimi-latest") {
+        return Some((256_000, 32_768, id.contains("thinking")));
+    }
+    if id.contains("moonshot-v1-128k") {
+        return Some((128_000, 16_384, false));
+    }
+    if id.contains("moonshot-v1-32k") {
+        return Some((32_768, 8_192, false));
+    }
+    if id.contains("moonshot-v1-8k") {
+        return Some((8_192, 4_096, false));
+    }
+
+    // 智谱 GLM
+    if id.starts_with("glm-4.5") || id.starts_with("glm-4.6") || id.starts_with("glm-4.7") || id.starts_with("glm-5") {
+        return Some((200_000, 32_768, true));
+    }
+    if id.starts_with("glm-4") {
+        return Some((128_000, 16_384, false));
+    }
+
+    // 通用容量后缀兜底
+    for (pat, ctx) in [
+        ("512k", 524_288u64),
+        ("256k", 262_144),
+        ("200k", 200_000),
+        ("128k", 128_000),
+        ("64k", 65_536),
+        ("32k", 32_768),
+    ] {
+        if id.contains(pat) {
+            return Some((ctx, 16_384, false));
+        }
+    }
+    None
+}
+
+/// Ollama 兼容服务会在 `POST {root}/api/show` 的 `model_info.<arch>.context_length`
+/// 里暴露真实训练窗口；只对 `/models` 没给上下文且未匹配本地规格的模型做轻量探测。
+async fn probe_ollama_context(client: &reqwest::Client, base_url: &str, model_id: &str) -> Option<u64> {
+    let root = base_url.trim_end_matches('/');
+    let root = root.strip_suffix("/v1").unwrap_or(root);
+    let url = format!("{root}/api/show");
     let resp = client
-        .get(&url)
-        .bearer_auth(api_key.trim())
+        .post(&url)
+        .timeout(std::time::Duration::from_secs(2))
+        .json(&serde_json::json!({ "name": model_id }))
         .send()
         .await
-        .msg("连接服务地址失败")?;
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let v: Value = resp.json().await.ok()?;
+    if let Some(info) = v.get("model_info").and_then(Value::as_object) {
+        for (k, val) in info {
+            if k.ends_with(".context_length") || k == "context_length" {
+                if let Some(n) = val.as_u64().filter(|n| *n > 0) {
+                    return Some(n);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_saved_key(app: &tauri::AppHandle, provider_id: &str) -> Option<String> {
+    if let Some(k) = vault_key(provider_id).filter(|k| !k.trim().is_empty()) {
+        return Some(k);
+    }
+    let path = config_path(app).ok()?;
+    let root = read_root(&path).ok()?;
+    providers_of(&root)
+        .get(provider_id)
+        .and_then(|e| e.pointer("/options/apiKey"))
+        .and_then(Value::as_str)
+        .filter(|k| !k.trim().is_empty() && !k.starts_with(ENCRYPTED_PREFIX))
+        .map(str::to_string)
+}
+
+/// 走 OpenAI 兼容的 `GET {baseURL}/models` 探一把，顺便当连通性检查；
+/// 编辑已有提供商时若 `api_key` 留空，会从本地凭据副本自动取回真实密钥。
+pub async fn fetch_models(
+    app: &tauri::AppHandle,
+    base_url: &str,
+    api_key: &str,
+    provider_id: Option<&str>,
+) -> Result<Vec<PulledModel>> {
+    valid_base_url(base_url)?;
+    let trimmed_key = api_key.trim();
+    let effective_key = if !trimmed_key.is_empty() {
+        trimmed_key.to_string()
+    } else if let Some(pid) = provider_id.map(str::trim).filter(|s| !s.is_empty()) {
+        resolve_saved_key(app, pid).unwrap_or_default()
+    } else {
+        String::new()
+    };
+
+    let url = format!("{}/models", base_url.trim_end_matches('/'));
+    let client = crate::http::client();
+    let mut req = client.get(&url).timeout(std::time::Duration::from_secs(15));
+    if !effective_key.is_empty() {
+        req = req.bearer_auth(&effective_key);
+    }
+    let resp = req.send().await.msg("连接服务地址失败")?;
     let status = resp.status();
     let body: Value = if status.is_success() {
         resp.json().await.msg("返回的内容不是合法 JSON")?
@@ -496,16 +736,58 @@ pub async fn fetch_models(base_url: &str, api_key: &str) -> Result<Vec<PulledMod
         .map(|arr| {
             arr.iter()
                 .filter_map(|m| {
-                    let id = m.get("id").and_then(Value::as_str)?;
+                    let id = m.get("id").and_then(Value::as_str)?.to_string();
+                    let name = m
+                        .get("name")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty() && *s != id)
+                        .map(str::to_string);
+                    let api_ctx = model_context(m);
+                    let api_out = model_output(m);
+                    let api_reason = model_reasoning(m);
+                    let inferred = infer_model_spec(&id);
+                    let (context, source) = match api_ctx {
+                        Some(c) => (Some(c), "api".to_string()),
+                        None => match inferred {
+                            Some((c, _, _)) => (Some(c), "inferred".to_string()),
+                            None => (None, "default".to_string()),
+                        },
+                    };
+                    let output = api_out.or_else(|| inferred.map(|(_, o, _)| o));
+                    let reasoning = api_reason.or_else(|| inferred.map(|(_, _, r)| r));
                     Some(PulledModel {
-                        id: id.to_string(),
-                        // 各网关的字段名五花八门；都读一遍，读不到才由界面按兜底值填
-                        context: model_context(m),
+                        id,
+                        name,
+                        context,
+                        output,
+                        reasoning,
+                        source,
                     })
                 })
                 .collect()
         })
         .unwrap_or_default();
+
+    // 对本地 Ollama 等无 /models 上下文字段的端点，仅在模型数不多时补探 /api/show
+    let missing_count = out.iter().filter(|m| m.source == "default").count();
+    if missing_count > 0 && out.len() <= 24 {
+        let mut probed_any = false;
+        for m in &mut out {
+            if m.source != "default" {
+                continue;
+            }
+            if let Some(ctx) = probe_ollama_context(&client, base_url, &m.id).await {
+                m.context = Some(ctx);
+                m.source = "ollama".to_string();
+                probed_any = true;
+            } else if !probed_any {
+                // 第一个就不是 Ollama 端点，立刻跳过避免无谓请求
+                break;
+            }
+        }
+    }
+
     out.sort_by(|a, b| a.id.cmp(&b.id));
     out.dedup_by(|a, b| a.id == b.id);
     Ok(out)
@@ -529,6 +811,27 @@ mod tests {
         );
         assert_eq!(model_context(&serde_json::json!({"id": "m"})), None);
         assert_eq!(model_context(&serde_json::json!({"context_length": 0})), None);
+        // max_tokens 是最大输出长度，绝不能误判为上下文窗口
+        assert_eq!(model_context(&serde_json::json!({"id": "claude-sonnet-4", "max_tokens": 8192})), None);
+        assert_eq!(model_output(&serde_json::json!({"max_tokens": 8192})), Some(8192));
+        assert_eq!(
+            model_context(&serde_json::json!({"contextWindow": 200000})),
+            Some(200000)
+        );
+        assert_eq!(
+            model_context(&serde_json::json!({"limit": {"context": 262144}})),
+            Some(262144)
+        );
+    }
+
+    #[test]
+    fn infers_known_model_specs() {
+        assert_eq!(infer_model_spec("google/gemini-2.5-pro"), Some((1_048_576, 65_536, true)));
+        assert_eq!(infer_model_spec("claude-sonnet-4-20250514"), Some((200_000, 64_000, true)));
+        assert_eq!(infer_model_spec("claude-sonnet-4-1m"), Some((1_000_000, 64_000, true)));
+        assert_eq!(infer_model_spec("qwen3-coder-plus"), Some((262_144, 65_536, false)));
+        assert_eq!(infer_model_spec("kimi-k2-0711-preview"), Some((256_000, 32_768, false)));
+        assert_eq!(infer_model_spec("custom-unknown-model"), None);
     }
 
     #[test]

@@ -160,11 +160,11 @@ pub async fn request(
     }
     let ep = kernel.ensure_running(app).await?;
     let mut req = match method.to_ascii_uppercase().as_str() {
-        "GET" => kernel.client.get(ep.url(&path)),
-        "POST" => kernel.client.post(ep.url(&path)),
-        "PATCH" => kernel.client.patch(ep.url(&path)),
-        "PUT" => kernel.client.put(ep.url(&path)),
-        "DELETE" => kernel.client.delete(ep.url(&path)),
+        "GET" => kernel.client.get(ep.url(path)),
+        "POST" => kernel.client.post(ep.url(path)),
+        "PATCH" => kernel.client.patch(ep.url(path)),
+        "PUT" => kernel.client.put(ep.url(path)),
+        "DELETE" => kernel.client.delete(ep.url(path)),
         other => return Err(Error::Msg(format!("不支持的方法：{other}"))),
     };
     req = req.header("authorization", ep.basic());

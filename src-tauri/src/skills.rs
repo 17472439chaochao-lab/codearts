@@ -606,13 +606,14 @@ fn summarize(r: &Report) -> String {
 }
 
 async fn fetch(source: &Source) -> Result<Vec<u8>> {
-    let client = reqwest::Client::builder()
-        .user_agent("codearts-desktop")
-        .connect_timeout(Duration::from_secs(15))
-        .timeout(Duration::from_secs(180))
-        .build()?;
+    let client = crate::http::client();
     let url = source.tarball();
-    let mut resp = client.get(&url).send().await.map_err(|e| {
+    let mut resp = client
+        .get(&url)
+        .timeout(Duration::from_secs(180))
+        .send()
+        .await
+        .map_err(|e| {
         Error::Msg(format!(
             "抓 {url} 失败：{e}；访问 GitHub 需要代理时，请在启动应用的终端里配好 HTTPS_PROXY"
         ))

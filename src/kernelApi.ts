@@ -199,7 +199,14 @@ export type CustomProvider = {
   models: CustomModel[];
 };
 
-export type PulledModel = { id: string; context: number | null };
+export type PulledModel = {
+  id: string;
+  name?: string | null;
+  context: number | null;
+  output?: number | null;
+  reasoning?: boolean | null;
+  source?: "api" | "ollama" | "inferred" | "default";
+};
 
 export type CustomProviderDraft = {
   id: string;
@@ -215,8 +222,8 @@ export const customProviders = {
   list: () => invoke<CustomProvider[]>("providers_list"),
   save: (draft: CustomProviderDraft) => invoke<CustomProvider[]>("providers_save", { draft }),
   remove: (id: string) => invoke<CustomProvider[]>("providers_remove", { id }),
-  fetchModels: (baseUrl: string, apiKey: string) =>
-    invoke<PulledModel[]>("providers_fetch_models", { baseUrl, apiKey }),
+  fetchModels: (baseUrl: string, apiKey: string, providerId?: string) =>
+    invoke<PulledModel[]>("providers_fetch_models", { baseUrl, apiKey, providerId }),
 };
 
 /** 真凭据实测：permission.asked 的 properties 就是这个形状 */

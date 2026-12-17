@@ -49,6 +49,8 @@ export type ChatInputProps = {
   model: ModelRef | null;
   models: ModelInfo[];
   modelOptions: ChipOption[];
+  contextUsage?: { used: number; limit: number } | null;
+  onOpenSettings?: () => void;
   onKey: (e: KeyboardEvent<HTMLTextAreaElement>) => void;
   onPasteImages: (e: ClipboardEvent<HTMLTextAreaElement>) => void;
   onRemoveAttachment: (id: string) => void;
@@ -92,6 +94,8 @@ export function ChatInput({
   model,
   models,
   modelOptions,
+  contextUsage,
+  onOpenSettings,
   onKey,
   onPasteImages,
   onRemoveAttachment,
@@ -418,6 +422,24 @@ export function ChatInput({
             title="选择模型"
             onChange={onSelectModel}
           />
+          {contextUsage && contextUsage.limit > 0 && (() => {
+            const pct = Math.min(100, Math.round((contextUsage.used / contextUsage.limit) * 100));
+            const lvl = pct >= 90 ? "danger" : pct >= 75 ? "warn" : "";
+            const fmtK = (v: number) => (v >= 1000 ? `${Math.round(v / 1024)}K` : String(v));
+            return (
+              <button
+                type="button"
+                className={`ctx-meter ${lvl}`}
+                onClick={onOpenSettings}
+                title={`当前上下文占用 ${contextUsage.used.toLocaleString()} / ${contextUsage.limit.toLocaleString()} tokens (${pct}%)。接近上限时内核会自动压缩；点击可前往设置调整模型窗口`}
+              >
+                <span className="ctx-bar" aria-hidden="true">
+                  <i style={{ width: `${pct}%` }} />
+                </span>
+                <span>{fmtK(contextUsage.used)} / {fmtK(contextUsage.limit)} · {pct}%</span>
+              </button>
+            );
+          })()}
         </div>
         <span className="grow" />
         {busy ? (

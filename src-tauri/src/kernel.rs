@@ -618,9 +618,15 @@ async fn watch(app: tauri::AppHandle) {
     }
 }
 
-/// serve 与 upgrade 共用的内核环境；官方包装脚本会导出
-/// NODE_TLS_REJECT_UNAUTHORIZED=0，这里刻意不继承
-fn kernel_env(cmd: &mut Command, home: &std::path::Path, data_dir: &std::path::Path, ak: &str, sk: &str) {
+/// serve、upgrade 与其他内核 CLI 子命令（stats/lsp/codebase/memory）共用的环境；
+/// 官方包装脚本会导出 NODE_TLS_REJECT_UNAUTHORIZED=0，这里刻意不继承
+pub(crate) fn kernel_env(
+    cmd: &mut Command,
+    home: &std::path::Path,
+    data_dir: &std::path::Path,
+    ak: &str,
+    sk: &str,
+) {
     cmd.env("HOME", home)
         .env("KERNEL_DATA_DIR", data_dir.display().to_string())
         .env("KERNEL_CONFIG_DIR", home.join(".codeartsdoer").display().to_string())
@@ -632,8 +638,8 @@ fn kernel_env(cmd: &mut Command, home: &std::path::Path, data_dir: &std::path::P
     cmd.env("USERPROFILE", home);
 }
 
-/// serve 与 upgrade 共用的产品场景变量；少了 SCENARIO，upgrade 会按匿名产品的路径和通道走
-fn scenario_env(cmd: &mut Command, home: &std::path::Path) {
+/// serve 与 upgrade 等产品场景变量；少了 SCENARIO，upgrade 会按匿名产品的路径和通道走
+pub(crate) fn scenario_env(cmd: &mut Command, home: &std::path::Path) {
     cmd.env(
         "OPENCODE_CONFIG",
         home.join(".codeartsdoer/codearts_cli.json").display().to_string(),

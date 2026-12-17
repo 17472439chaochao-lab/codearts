@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
+import "./styles/stats.css";
 
 /**
  * WKWebView 自带的右键菜单（重新加载 / 检查元素 / 查找 / 翻译 / 服务）对桌面壳没有意义，

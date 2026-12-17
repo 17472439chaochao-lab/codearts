@@ -1,4 +1,6 @@
 import {
+  Suspense,
+  lazy,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -56,7 +58,6 @@ import { ConversationWindow } from "./ConversationWindow";
 import { sameDir } from "./workspaceUtils";
 import { slashToken, slashMatches, expandSlash } from "./slashCommands";
 import { type ChipOption } from "./components/ChipSelect";
-export { ChipSelect, type ChipOption } from "./components/ChipSelect";
 import {
   type Attachment,
   type QueuedPrompt,
@@ -72,7 +73,9 @@ import { POLICIES, matchPolicy, allowedSet } from "./policyUtils";
 import { ContextMenu } from "./components/chat/ContextMenu";
 import { TurnRail } from "./components/chat/TurnRail";
 import { Sidebar } from "./components/chat/Sidebar";
-import { StatsModal } from "./components/StatsModal";
+const StatsModal = lazy(() =>
+  import("./components/StatsModal").then((m) => ({ default: m.StatsModal })),
+);
 import { ChatHeader } from "./components/chat/ChatHeader";
 import { PermBar } from "./components/chat/PermBar";
 import { ChatInput } from "./components/chat/ChatInput";
@@ -2102,6 +2105,24 @@ export default function Chat({
     return { turns, spend, toolCalls };
   }, [msgs]);
 
+  const contextUsage = useMemo(() => {
+    const activeModel = models.find(
+      (x) => x.providerID === model?.providerID && x.modelID === model?.modelID,
+    );
+    const limit = activeModel?.context ?? 0;
+    if (!limit) return null;
+    const n = (x: unknown) => (typeof x === "number" ? x : 0);
+    for (let idx = msgs.length - 1; idx >= 0; idx--) {
+      const i = msgs[idx].info;
+      if (i.role !== "assistant") continue;
+      const t = (i.tokens ?? {}) as Record<string, unknown>;
+      const c = (t.cache ?? {}) as Record<string, unknown>;
+      const used = n(t.input) + n(c.read) + n(c.write) + n(t.output);
+      if (used > 0) return { used, limit };
+    }
+    return null;
+  }, [msgs, model, models]);
+
   /** 时间线按轮渲染：一条用户消息 + 这一轮的全部助手步骤合成一段助手回复 */
   const turnRows = useMemo(() => {
     const rows: TurnRowData[] = [];
@@ -2620,6 +2641,8 @@ export default function Chat({
             model={model}
             models={models}
             modelOptions={modelOptions}
+            contextUsage={contextUsage}
+            onOpenSettings={onOpenSettings}
             onKey={onKey}
             onPasteImages={onPasteImages}
             onRemoveAttachment={(id) => setAttachments((list) => list.filter((x) => x.id !== id))}
@@ -2678,13 +2701,15 @@ export default function Chat({
       )}
 
       {statsOpen && (
-        <StatsModal
-          currentProject={projectDir}
-          activeSessionId={active}
-          kernelVersion={status?.version}
-          onClose={() => setStatsOpen(false)}
-          onSessionImported={reloadList}
-        />
+        <Suspense fallback={null}>
+          <StatsModal
+            currentProject={projectDir}
+            activeSessionId={active}
+            kernelVersion={status?.version}
+            onClose={() => setStatsOpen(false)}
+            onSessionImported={reloadList}
+          />
+        </Suspense>
       )}
 
       {menu && <ContextMenu menu={menu} onClose={() => setMenu(null)} />}

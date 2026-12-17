@@ -1,11 +1,16 @@
 mod api;
 mod backup;
+mod checkin;
+mod codebase;
 mod error;
 mod export;
 mod files;
 mod git;
+mod http;
 mod kernel;
+mod lsp;
 mod mcp;
+mod memory;
 mod ocr;
 mod providers;
 mod secrets;
@@ -13,7 +18,6 @@ mod settings;
 mod skills;
 mod sleep;
 mod stats;
-mod checkin;
 mod tray;
 mod trust;
 
@@ -181,13 +185,15 @@ fn providers_remove(app: tauri::AppHandle, id: String) -> Result<Vec<providers::
     providers::remove(&app, &id)
 }
 
-/// 用提供商自己的 `/models` 列一把模型，省得手抄 ID
+/// 用提供商自己的 `/models` 列一把模型，省得手抄 ID；编辑已有提供商时密钥可留空
 #[tauri::command]
 async fn providers_fetch_models(
+    app: tauri::AppHandle,
     base_url: String,
     api_key: String,
+    provider_id: Option<String>,
 ) -> Result<Vec<providers::PulledModel>, Error> {
-    providers::fetch_models(&base_url, &api_key).await
+    providers::fetch_models(&app, &base_url, &api_key, provider_id.as_deref()).await
 }
 
 /// MCP 服务器：与第三方模型同一份全局配置，只读写 `mcp` 段，内容原样存原始 JSON
@@ -301,17 +307,17 @@ pub fn run() {
             skills::skill_update_github,
             skills::skill_uninstall,
             stats::stats_report,
-            stats::lsp_status,
-            stats::lsp_toggle,
-            stats::session_native_export,
-            stats::session_native_import,
-            stats::codebase_status,
-            stats::codebase_action,
-            stats::memory_status,
-            stats::memory_toggle,
-            stats::memory_list_files,
-            stats::memory_read_file,
-            stats::memory_save_file,
+            lsp::lsp_status,
+            lsp::lsp_toggle,
+            lsp::session_native_export,
+            lsp::session_native_import,
+            codebase::codebase_status,
+            codebase::codebase_action,
+            memory::memory_status,
+            memory::memory_toggle,
+            memory::memory_list_files,
+            memory::memory_read_file,
+            memory::memory_save_file,
             checkin::checkin_get_config,
             checkin::checkin_save_config,
             checkin::checkin_execute_now,

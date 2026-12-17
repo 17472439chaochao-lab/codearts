@@ -91,12 +91,9 @@ pub async fn checkin_fetch_webview_cookies(app: tauri::AppHandle) -> Result<Stri
     "#);
 
     // 自动通过 devdata 刷新出最新的 ECO_CN_ID 会话
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|e| Error::Msg(format!("创建 HTTP 客户端失败: {e}")))?;
+    let client = crate::http::client();
 
-    let (cookie_str, _) = refresh_eco_session(&client, &raw_cookie_str).await;
+    let (cookie_str, _) = refresh_eco_session(client, &raw_cookie_str).await;
 
     // 自动更新并保存到 checkin 配置中
     let settings = Settings::load(&app)?;
@@ -583,10 +580,7 @@ pub async fn checkin_execute_now(
     let (today, now_time) = current_cst_datetime();
     let ch = channel.unwrap_or_else(|| config.channel.clone());
 
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(12))
-        .build()
-        .map_err(|e| Error::Msg(format!("创建 HTTP 客户端失败: {e}")))?;
+    let client = crate::http::client();
 
     let mut overall_success = false;
     let mut messages = Vec::new();
@@ -594,7 +588,7 @@ pub async fn checkin_execute_now(
 
     // 通道 1: CodeArts 码道 AI 算力与每日积分
     if ch == "codearts" || ch == "all" {
-        let (ok, msg, pts) = checkin_codearts_benefit(&client, cookie).await;
+        let (ok, msg, pts) = checkin_codearts_benefit(client, cookie).await;
         if ok {
             overall_success = true;
             if let Some(p) = pts {

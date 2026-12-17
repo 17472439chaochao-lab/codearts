@@ -529,7 +529,7 @@ fn apply_config(root: &mut Value, doc: &Value, report: &mut ImportReport) -> Res
             };
             // models / options 形状不对会让内核把整家提供商读坏，宁可跳过
             if providers::valid_id(id).is_err()
-                || !entry.get("models").map_or(true, Value::is_object)
+                || entry.get("models").is_some_and(|v| !v.is_object())
                 || !entry.get("options").map_or(true, Value::is_object)
             {
                 report.providers_skipped += 1;
